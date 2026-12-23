@@ -1,0 +1,6 @@
+node_modules/
+tools/
+scans/
+web/
+release/
+__pycache__/

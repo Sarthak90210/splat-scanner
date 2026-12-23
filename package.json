@@ -1,0 +1,80 @@
+{
+  "name": "splat-scanner",
+  "version": "1.3.1",
+  "private": true,
+  "type": "module",
+  "description": "Turns iPhone photos into 3D Gaussian splat maps",
+  "author": "Splat Scanner",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "vite build && electron .",
+    "dist": "vite build && electron-builder --win nsis",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "pngjs": "^7.0.0"
+  },
+  "devDependencies": {
+    "@fontsource-variable/instrument-sans": "^5.3.1",
+    "@sparkjsdev/spark": "^2.4.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.188.0",
+    "vite": "^8.4.5"
+  },
+  "build": {
+    "appId": "local.splat-scanner",
+    "productName": "Splat Scanner",
+    "asar": false,
+    "directories": {
+      "output": "release",
+      "buildResources": "electron"
+    },
+    "files": [
+      "electron/main.js",
+      "server",
+      "engine",
+      "!**/__pycache__",
+      "src/options.js",
+      "src/progress.js",
+      "web"
+    ],
+    "extraResources": [
+      {
+        "from": "tools/colmap",
+        "to": "tools/colmap",
+        "filter": [
+          "**/*",
+          "!**/*_test.exe",
+          "!RUN_TESTS.bat",
+          "!**/onnxruntime_providers_cuda.dll"
+        ]
+      },
+      {
+        "from": "tools/spirula",
+        "to": "tools/spirula"
+      },
+      {
+        "from": "tools/python",
+        "to": "tools/python"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "electron/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Splat Scanner Setup.exe"
+    },
+    "electronLanguages": [
+      "en-US"
+    ]
+  }
+}
