@@ -162,8 +162,9 @@ void ppispAdamStep(
     uint mean = num_views * PPISP_PARAMS + c;
     float p = params[index] - params[mean];
     float m = moments[2u * index], v = moments[2u * index + 1u];
-    // Keep the response near sRGB when exposure and white balance explain the same error.
-    float prior = c < 3u ? 0.002 : 0.05;
+    // Holds every photo near the mean. A weak hold lets the photos drift apart and the colours of the splats with them.
+    // A strong one leaves a phone's real changes of exposure in the map.
+    float prior = 0.2;
     float lr = c == 0u ? 0.04 : (c < 3u ? 0.02 : 0.002);
     float bc1 = 1.0 - pow(ADAM_BETA1, float(visit));
     float bc2 = 1.0 - pow(ADAM_BETA2, float(visit));

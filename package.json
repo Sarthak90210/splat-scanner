@@ -1,6 +1,6 @@
 {
   "name": "splat-scanner",
-  "version": "1.3.1",
+  "version": "1.6.0",
   "private": true,
   "type": "module",
   "description": "Turns iPhone photos into 3D Gaussian splat maps",
@@ -9,7 +9,8 @@
   "scripts": {
     "start": "vite build && electron .",
     "dist": "vite build && electron-builder --win nsis",
-    "test": "node --test"
+    "test": "node --test",
+    "check": "node check/scenes.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-basic-ssl": "^2.3.0",
@@ -58,6 +59,10 @@
       {
         "from": "tools/spirula",
         "to": "tools/spirula"
+      },
+      {
+        "from": "tools/held",
+        "to": "tools/held"
       },
       {
         "from": "tools/python",

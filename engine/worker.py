@@ -20,7 +20,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-for name in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS'): os.environ[name] = '2'
+for name in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS'): os.environ[name] = '1'  # with more, NumPy crashes or hangs when several threads multiply large tables
 here = Path(__file__).resolve().parent
 sys.path[:0] = [str(here), str(here / 'perf' / 'src')]
 events = os.fdopen(os.dup(1), 'w', encoding='utf-8', buffering=1)
@@ -59,7 +59,7 @@ def say(event, **more): print(json.dumps(dict(event=event, **more)), file=events
 class Worker:
     def __init__(self, options):
         self.began = time.time()
-        self.o = dict(held=False, splats=1_000_000, spare=1., sh=3, size=1600, exposure=1, every=5, anchors=28, mip=1, reset=0, grow=.62, share=3000, pace=1, cool=.35, extra=[], preview_sh=0, start=None) | options
+        self.o = dict(held=False, splats=1_000_000, spare=1., sh=3, size=1600, exposure=1, every=5, anchors=28, mip=1, reset=1, grow=.62, share=3000, pace=1, cool=.35, extra=[], preview_sh=0, faint=26, trim=.029, start=None) | options
         self.args = parse_args(['--scene', '-', '--no-viewer', '--iters', '3000', '--preset', 'quality', '--sad-lambda-l2', '1', '--lambda-ssim', '0.5', '--sh-degree', str(self.o['sh']), *(('--mip-kernel-size', '0.3') if self.o['mip'] else ('--no-mip-splatting',)), *(('--ppisp',) if self.o['exposure'] else ()), *(('--w-alpha', '0.5') if self.o['held'] else ()), *self.o['extra']])
         self.threshold = self.args.grad_thresh
         self.device = create_device(defines=shader_defines(shader_specialization(self.args)))
@@ -245,7 +245,7 @@ class Worker:
                     self.random.shuffle(self.deck)
                 name = self.deck.pop()
             self.visits[name] = self.visits.get(name, 0) + 1
-            self.loading.append((name, self.loaders.submit(self.lenses[self.now[name][2]].load, *self.files(name, self.folder))))
+            self.loading.append((name, self.loaders.submit(self.lenses[self.now[name][2]].load, *self.files(name, self.folder), self.o['faint'], self.o['trim'] if self.o['held'] else None)))
         name, image = self.loading.popleft()
         try: return name, image.result()
         except OSError:  # the owner just deleted it; the next update will leave it out too
@@ -266,7 +266,7 @@ class Worker:
         growing = live or done <= self.o['grow'] * self.last
         limit = min(self.capacity, self.o['share'] * len(self.now)) if live and self.o['share'] else None
         whole = self.began_last == 0 and not live  # all photos were there from the start
-        reset_at = round(.4 * self.last / 100) * 100 if whole and self.o['reset'] else 0
+        reset_at = round((self.began_last + .4 * self.last) / 100) * 100 if self.o['reset'] and not live and not self.o['start'] else 0
         pace = max(1, round(len(self.now) / 300)) if self.o['pace'] else 1  # with more photos a splat is seen less often, so it takes longer to judge it
         densify = growing and step > 100 * pace and step % (100 * pace) == 0 and step != reset_at
         structure = densify and step % (500 * pace) == 0
@@ -275,6 +275,7 @@ class Worker:
         tick = min(TICKS, int(progress * TICKS) + 1)
         rates, p.loss.config = self.rates.short_objective(tick, self.rates.at(tick - 1), p.loss_config)
         name, image = self.next_photo()
+        if self.o['held'] and p.ppisp: p.ppisp.share = max(.01, (image[::4, ::4, 3] == 255).mean())
         score = growing and step > 100 and step % self.args.sad_accum_every == 0
         p.targets.select(image)
         self.queue.before_submit()

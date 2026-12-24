@@ -256,13 +256,10 @@ export function createCoverage() {
     worker.postMessage({ gray, w, points })
   }
 
-  // How many of the points in view are in photos already.
-  const known = () => points.filter((p) => p.count > 0).length
-
   function draw(target, width, height) {
     target.clearRect(0, 0, width, height)
     if (w) paint(target, points, triangulate(points), width / w, height / h, performance.now())
   }
 
-  return { frame, photo, draw, known, close: () => worker.terminate() }
+  return { frame, photo, draw, close: () => worker.terminate() }
 }

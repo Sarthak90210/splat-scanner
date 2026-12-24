@@ -258,7 +258,9 @@ void ssimGradient(
     // L1 gradient (matches l1_l2_loss.slang): d|x-y|/dx = sign(x-y).
     float3 grad_l1 = sign(x - y);
 
-    float3 grad_rgb = (1.0 - lambda_ssim) * grad_l1 + lambda_ssim * grad_ssim;
+    // Hidden pixels hold how much they count in alpha. Their structure is left out: pass 1 did not look at it.
+    bool shown = target.a > 0.25;
+    float3 grad_rgb = (1.0 - lambda_ssim) * grad_l1 + (shown ? lambda_ssim * grad_ssim : float3(0.0));
 
     if (lambda_l2 > 0.0)
         grad_rgb += lambda_l2 * 2.0 * (x - y);
@@ -267,5 +269,5 @@ void ssimGradient(
     if (w_alpha > 0.0)
         grad_alpha = w_alpha * sign(rendered.a - step(0.9, target.a));
 
-    dL_dC[p] = target.a > 0.25 ? float4(grad_rgb * stbn_scale, grad_alpha * stbn_scale) : float4(0.0);
+    dL_dC[p] = float4(grad_rgb, grad_alpha) * stbn_scale * (shown ? 1.0 : target.a);
 }

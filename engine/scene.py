@@ -83,8 +83,10 @@ class Lens:
         view[:3, :3], view[:3, 3] = R, t
         return Camera(view_matrix=view, proj_matrix=self.projection, image_size=self.size)
 
-    def load(self, photo, mask):
-        """The photo as RGBA. Alpha says what each pixel is for: 0 ignore, 190 empty, 255 keep. Without a mask everything is kept."""
+    def load(self, photo, mask, faint=0, trim=None):
+        """The photo as RGBA. Alpha says what each pixel is for: 0 ignore, 190 empty, 255 keep. Without a mask everything is kept.
+        With `faint` (up to 63 of 255), hidden pixels count that much. Photos that see behind a person win, and where none does, the person beats noise.
+        `trim` is for a thing on its own: hidden pixels count as empty, and that share of its size comes off its edge, because cut-outs come out that much too wide."""
         width, height = self.size
         image = cv2.cvtColor(cv2.imdecode(np.fromfile(photo, np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION), cv2.COLOR_BGR2RGB)
         if image.shape[1::-1] != self.size: image = cv2.resize(image, self.size, interpolation=cv2.INTER_AREA)
@@ -94,8 +96,17 @@ class Lens:
             label = cv2.imdecode(np.fromfile(mask, np.uint8), cv2.IMREAD_GRAYSCALE)
             if label.shape[1::-1] != self.size: label = cv2.resize(label, self.size, interpolation=cv2.INTER_NEAREST)
             if self.maps: label = cv2.remap(label, *self.maps, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT)
-            out = cv2.bitwise_and(out, out, mask=cv2.LUT(label, SHOWN))
-            cv2.mixChannels([cv2.LUT(label, ALPHA)], [out], [0, 3])
+            shown = cv2.LUT(label, SHOWN)
+            if trim is not None:
+                shown = cv2.compare(label, KEEP, cv2.CMP_GE)
+                edge = 2 * round(trim * cv2.countNonZero(shown) ** .5) + 1
+                inside = cv2.erode(shown, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (edge, edge)))
+                label[shown > inside] = 0
+                shown = inside
+            out = cv2.bitwise_and(out, out, mask=shown)
+            alpha = cv2.LUT(label, ALPHA)
+            if faint: alpha[label < EMPTY] = faint
+            cv2.mixChannels([alpha], [out], [0, 3])
         return out
 
 

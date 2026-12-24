@@ -6,6 +6,10 @@
     <meta name="theme-color" content="#e6e8e7" />
     <link rel="icon" href="data:," />
     <title>Splat Scanner</title>
+    <script>
+      // See src/look.js
+      document.documentElement.classList.toggle('night', /\blook=dark\b/.test(document.cookie) || (!/\blook=light\b/.test(document.cookie) && matchMedia('(prefers-color-scheme: dark)').matches))
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -29,7 +29,7 @@ test('tilt is judged against the first lap', () => {
   assert.ok(!tiltOk(below, -28, -30))
 })
 
-const good = { brightness: 120, sharpness: 100, usualSharpness: 100, turnSpeed: 10, change: 20, sinceLast: 500, gap: 250, minTurn: 3.6, queued: 0, sizeOk: true }
+const good = { brightness: 120, sharpness: 100, sharpest: 100, turnSpeed: 10, change: 20, sinceLast: 400, gap: 250, minTurn: 3.6, queued: 0 }
 
 test('keeps a sharp, bright, new frame', () => assert.deepEqual(judge(good), { take: true, hint: null }))
 
@@ -63,11 +63,18 @@ test('leaving a view fast takes the next photo early', () => {
   assert.equal(judge({ ...good, shared: 0.4, sinceLast: 200, turned: 1 }).take, true)
 })
 
-test('a view that shares nothing with the last photo is refused until the user is properly back', () => {
-  assert.equal(judge({ ...good, shared: 0.05 }).lost, true)
-  assert.equal(judge({ ...good, shared: 0.2 }).take, true)
-  assert.equal(judge({ ...good, shared: 0.2, lost: true }).take, false)
-  assert.equal(judge({ ...good, shared: 0.3, lost: true }).take, true)
+test('nothing the user does stops the photos: a bad frame only waits a moment for a sharper one', () => {
+  for (const bad of [{ sharpness: 5 }, { turnSpeed: 200 }, { brightness: 5 }, { shared: 0 }, { shared: 0, turnSpeed: 200, sharpness: 5, brightness: 5 }]) {
+    assert.equal(judge({ ...good, ...bad, sinceLast: 560 }).take, true, JSON.stringify(bad))
+  }
+  assert.equal(judge({ ...good, sharpness: 50, sinceLast: 300 }).take, false)
+  assert.equal(judge({ ...good, sharpness: 70, sinceLast: 300 }).take, true)
+})
+
+test('moving without turning still gives two photos a second, and a phone that lies still gives none', () => {
+  assert.equal(judge({ ...good, turned: 0.5, change: 3, sinceLast: 400 }).take, false)
+  assert.equal(judge({ ...good, turned: 0.5, change: 3, sinceLast: 500 }).take, true)
+  assert.equal(judge({ ...good, turned: 0, change: 0.5, sinceLast: 60000 }).take, false)
 })
 
 test('shared view: high after a small move, low for another place, unknown on a blank wall', () => {
@@ -85,16 +92,11 @@ test('shared view: high after a small move, low for another place, unknown on a 
   assert.equal(sharedView(new Float32Array(SMALL.width * SMALL.height).fill(200), desk(0)), null)
 })
 
-test('rejects bad frames and says why', () => {
-  const cases = [
-    [{ turnSpeed: 90 }, /Slow down/], [{ brightness: 10 }, /dark/], [{ sharpness: 30 }, /Blurry/],
-    [{ queued: 8 }, /Wi-Fi/], [{ sizeOk: false }, /Turn the phone/], [{ change: 1, sinceLast: 5000 }, /Keep moving/],
-  ]
-  for (const [change, hint] of cases) {
-    const verdict = judge({ ...good, ...change })
-    assert.equal(verdict.take, false)
-    assert.match(verdict.hint, hint)
-  }
+test('says how the photos could be better', () => {
+  assert.match(judge({ ...good, turnSpeed: 90 }).hint, /slower/)
+  assert.match(judge({ ...good, brightness: 10 }).hint, /Dark/)
+  assert.match(judge({ ...good, change: 1, sinceLast: 5000 }).hint, /Move/)
+  assert.deepEqual(judge({ ...good, queued: 100 }), { take: false, hint: 'Hold on, Wi-Fi is catching up' })
 })
 
 test('a blurred edge scores lower than a crisp one', () => {
@@ -102,10 +104,4 @@ test('a blurred edge scores lower than a crisp one', () => {
   const crisp = sharpnessOf(row((x) => (x < 16 ? 0 : 255)), 32)
   const soft = sharpnessOf(row((x) => Math.max(0, Math.min(255, (x - 8) * 16))), 32)
   assert.ok(crisp > soft * 5)
-})
-
-test('after losing the last view, any part that was scanned before will do', () => {
-  const now = { mode: 'room', brightness: 120, sharpness: 100, usualSharpness: 100, turnSpeed: 0, change: 40, turned: null, minTurn: 4, gap: 250, shared: 0.02, sinceLast: 5000, queued: 0, sizeOk: true }
-  assert.equal(judge({ ...now, known: 5 }).lost, true)
-  assert.equal(judge({ ...now, known: 80, lost: true }).take, true)
 })

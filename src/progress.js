@@ -4,7 +4,9 @@ const STAGES = {
   queued: 'Waiting for its turn',
   catchup: 'Working through the photos',
   cameras: 'Working out where each photo was taken',
+  alone: 'Cutting out the object',
   training: 'Building the map',
+  solid: 'Making the solid 3D model',
 }
 export const isBuilding = (scan) => scan.stage in STAGES
 

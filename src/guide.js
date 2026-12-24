@@ -2,12 +2,10 @@
 
 export const SECTORS = 24
 
-// Checked on the 299 steps of a real room scan. Below LOST, 20 of the 21 steps that broke the scan were caught,
-// with 3 false alarms in 226 good ones. Photos of different places score up to 0.07.
-const LOST = 0.16
-const FOUND = 0.25
-const KNOWN = 30
 const LEAVING = 0.5 // take the next photo before less than this is shared
+const PATIENCE = 300 // ms to wait for a sharper frame
+const NOISE = 1.5 // how much two pictures of the same view differ
+const QUEUE = 100 // photos waiting to be sent, about 50 MB. Safari closes a page that takes much more memory
 
 export const MODES = {
   object: {
@@ -31,6 +29,7 @@ export const MODES = {
     passes: [
       { title: 'Sidestep along the walls', text: 'Keep your back near the wall and film across the room. Step sideways. Do not turn on the spot.' },
       { title: 'Same walk, phone higher', text: 'Hold the phone up high, tilted down, and go around again.', tilt: -10, fix: 'Hold the phone higher and tilt it down' },
+      { title: 'Same walk, phone low', text: 'Hold the phone low, tilted up a little, and go around once more.', tilt: 8, fix: 'Lower the phone and tilt it up' },
     ],
   },
 }
@@ -73,25 +72,24 @@ export function tiltOk(pass, pitch, basePitch) {
   return pass.tilt < 0 ? pitch <= basePitch + pass.tilt : pitch >= basePitch + pass.tilt
 }
 
-// Decides whether to keep the current camera frame, and what to tell the user.
+// Decides whether this camera frame becomes a photo, and what to tell the user. Photos keep coming whatever the user does.
+// The hint is advice and never a condition: only an unchanged view or a full queue stops the photos.
+// `sharpest` is the best frame of the last moment. Next to it a shaken frame shows, so a sharper one gets a short time to come along.
 // `turned` is how far the camera has swung since the last photo. Around an object that is the new
 // angle gained, so it spaces photos evenly at any walking speed. It is null when it doesn't apply.
 // Something held fills only part of the picture, so turning it changes less of the frame.
 // `minTurn` is how much of it makes a new photo. `gap` is the shortest time between photos, in ms.
 // `shared` is how much of the last photo is still in view, or null when that can't be told.
-// `known` is how many points in view are in any earlier photo. Enough of them, and the photo connects there instead.
-export function judge({ mode, brightness, sharpness, usualSharpness, turnSpeed, change, turned, minTurn, gap, shared = null, known = 0, lost, sinceLast, queued, sizeOk }) {
-  if (!sizeOk) return { take: false, hint: 'Turn the phone back the way you started' }
-  if (queued >= 8) return { take: false, hint: 'Hold on, Wi-Fi is catching up' }
-  // A photo that shares nothing with the last one can't be placed in the map, and neither can the ones after it.
-  if (shared != null && shared < (lost ? FOUND : LOST) && known < KNOWN) return { take: false, lost: true, hint: 'Too far. Go back to a part you already scanned' }
-  if (turnSpeed > 45) return { take: false, hint: 'Slow down' }
-  if (brightness < 35) return { take: false, hint: 'Too dark. Turn on more lights' }
-  if (sharpness < usualSharpness * 0.6) return { take: false, hint: 'Blurry. Hold steadier' }
+export function judge({ mode, brightness, sharpness, sharpest, turnSpeed, change, turned, minTurn, gap, shared = null, sinceLast, queued }) {
+  if (queued >= QUEUE) return { take: false, hint: 'Hold on, Wi-Fi is catching up' }
+  const fast = turnSpeed > 45
   const leaving = shared != null && shared < LEAVING
-  const moved = leaving || (turned == null ? change >= (mode === 'held' ? 2 : 5) : turned >= minTurn)
-  if (!moved) return { take: false, hint: sinceLast > 2500 ? 'Keep moving' : null }
-  return { take: sinceLast >= (leaving ? Math.min(150, gap) : gap), hint: null }
+  const moved = leaving || (turned == null ? change >= (mode === 'held' ? 2 : 5) : turned >= minTurn) || (sinceLast >= 500 && change >= NOISE)
+  const patience = fast || sharpness < sharpest * 0.6 ? PATIENCE : 0
+  return {
+    take: moved && sinceLast >= (leaving ? Math.min(150, gap) : gap) + patience,
+    hint: brightness < 35 ? 'Dark. More light makes a better map' : fast ? 'A bit slower makes sharper photos' : !moved && sinceLast > 2500 ? 'Move to get new views' : null,
+  }
 }
 
 // Share of the textured patches of one small picture that turn up in another, all moved the same way.

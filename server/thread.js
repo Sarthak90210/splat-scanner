@@ -1,11 +1,11 @@
 import { DatabaseSync } from 'node:sqlite'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
-import { crop, graft, judge } from './graft.js'
+import { astray, crop, graft, judge } from './graft.js'
 import { moveModel, readPoses, renumber } from './model.js'
 import { exportForSpirula } from './spirula-map.js'
 
 // Big models take up to seconds to read and write, and the app's window would freeze meanwhile. So that happens in a thread of its own.
-const jobs = { copyPairs, crop, exportForSpirula, graft, judge, moveModel, readPoses, renumber }
+const jobs = { astray, copyPairs, crop, exportForSpirula, graft, judge, moveModel, readPoses, renumber }
 
 export const away = (job, ...args) => new Promise((resolve, reject) => {
   new Worker(new URL(import.meta.url), { workerData: { job, args } }).once('message', resolve).once('error', reject)

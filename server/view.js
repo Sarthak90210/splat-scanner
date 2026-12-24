@@ -30,6 +30,13 @@ export function startingView(cams) {
   return { position: first.center, target, up: worldUp(cams) }
 }
 
+// The same start, but close to the one thing the map shows.
+export function facing({ position, up }, center, radius) {
+  const away = sub(position, center)
+  const back = (radius * 2.6) / (Math.hypot(...away) || 1)
+  return { position: center.map((v, i) => v + away[i] * back), target: center, up }
+}
+
 // Where each photo was taken and which way it looked, for riding along later.
 export const walkOf = (cams) => cams.map(({ center, forward }) => [...center, ...forward].map((v) => Math.round(v * 1e4) / 1e4))
 

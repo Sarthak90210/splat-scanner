@@ -4,9 +4,11 @@ import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { Worker } from 'node:worker_threads'
 import { createCameras } from './cameras.js'
+import { crop } from './crop.js'
 import { numberOf } from './library.js'
+import { ballOf } from './model.js'
 import { createTrainer } from './trainer.js'
-import { floorPlan, readCameras, startingView, walkOf } from './view.js'
+import { facing, floorPlan, readCameras, startingView, walkOf } from './view.js'
 
 const engine = path.join(import.meta.dirname, '../engine')
 const BATCH = 60 // photos worked through at a time, so the map starts early even when a thousand are waiting
@@ -18,6 +20,8 @@ const IDLE = 600000 // ms without news before training lets go of the graphics m
 // On a test object, a million splats scored the same as 300,000 and trained far slower. Rooms have more to cover.
 const OBJECT_SHARE = 0.3
 const MASK_WORKERS = 4
+// The solid model is worked out on a grid this fine across the object. A finer one shows every bump of the splats.
+const FINENESS = 190
 // What the quick look can find. The rest needs the careful one on every photo.
 const QUICK = ['person', 'animal', 'screen', 'vehicle']
 // An iPhone's main camera, as measured from two scans of a room: focal length over the photo's long side, and no lens distortion.
@@ -38,8 +42,14 @@ export function createBuilder({ dir, settings: { mode, hide }, lenses, lensOf, t
   const colmap = (signal, ...args) => run(path.join(tools, 'colmap/bin/colmap.exe'), args, log, signal)
   const spirula = (signal, args) => run(path.join(tools, 'spirula/spirula.exe'), args, log, signal)
   const python = path.join(tools, 'python/python.exe')
+  // It uses the graphics card for a moment, again and again. One crash of the driver should not end a build of an hour.
+  const inHand = (signal, ...args) => {
+    const go = () => run(python, [path.join(engine, 'held.py'), ...args], log, signal)
+    return go().catch((err) => { signal.throwIfAborted(); log.write(`Once more: ${err.message}\n`); return go() })
+  }
+  const straighten = (signal, ...args) => run(python, [path.join(engine, 'straighten.py'), ...args], log, signal)
   const masks = { labels: folder('labels'), colmap: held ? folder('colmap-masks') : at('labels') }
-  const cameras = createCameras({ dir: at('cameras'), photos, masks: masks.colmap, held, colmap, spirula, vocabTree: path.join(engine, 'words.bin') })
+  const cameras = createCameras({ dir: at('cameras'), photos, masks: masks.colmap, held, tools, colmap, spirula, inHand, straighten, vocabTree: path.join(engine, 'words.bin') })
 
   const ready = new Set() // photos whose place can be worked out
   let model = null // the newest cameras, with what the pages need to know about them
@@ -50,7 +60,11 @@ export function createBuilder({ dir, settings: { mode, hide }, lenses, lensOf, t
   let trainer = null
   let nap
   let spotter = null
+  let only = null // the thing on the table, when nothing else is kept: { masks, ball }
   let inMap = new Set() // the photos whose places the training was last given
+
+  const OBJECT = ['--model', path.join(tools, 'held/sam2.1_hiera_small_f16.ggml'), '--detector', 'gdino-tiny', '--text', 'small object', '--keep-prompted']
+  const cutOut = (signal, out, ...args) => spirula(signal, ['sam', 'track', '--mask-mode', 'image', '--max-size', '0', '--frames', at('batch'), '--out', empty(out), ...args])
 
   const waiting = () => fs.readdirSync(photos).filter((name) => !ready.has(name)).sort()
 
@@ -68,10 +82,41 @@ export function createBuilder({ dir, settings: { mode, hide }, lenses, lensOf, t
     if (!batch.length) return
     empty('batch')
     for (const name of batch) fs.linkSync(path.join(photos, name), at('batch', name))
-    const cutOut = (out, ...args) => spirula(signal, ['sam', 'track', '--mask-mode', 'image', '--max-size', '0', '--frames', at('batch'), '--out', empty(out), ...args])
-    await cutOut('people', '--model', 'spirula-masks-small', '--text', moving.join('; '), '--dilate-ratio', held ? '0.01' : '0.03')
-    if (held) await cutOut('subject', '--model', 'birefnet-lite')
-    await inWorkers('combine', { photos: at('batch'), people: at('people'), subject: held ? at('subject') : null, ...masks }, signal)
+    await cutOut(signal, 'people', '--model', 'spirula-masks-small', '--text', moving.join('; '), '--dilate-ratio', held ? '0.01' : '0.03')
+    if (held) await cutOut(signal, 'object', ...OBJECT)
+    await inWorkers('combine', { photos: at('batch'), people: at('people'), object: held ? at('object') : null, ...masks }, signal)
+  }
+
+  // Cuts the thing on the table out of every photo that has a place in the map.
+  async function alone(names, signal) {
+    empty('batch')
+    for (const name of names) fs.linkSync(path.join(photos, name), at('batch', name))
+    await cutOut(signal, 'object', ...OBJECT)
+    await run(python, [path.join(engine, 'alone.py'), model.path, at('object'), empty('alone')], log, signal)
+    const { center, radius } = JSON.parse(fs.readFileSync(at('alone', 'thing.json')))
+    model.view = facing(model.view, center, radius)
+    return { masks: at('alone'), ball: [...center, radius * 1.05] }
+  }
+
+  // Turns the splats of one thing into a surface with its colours on it, for programs that want an ordinary 3D model.
+  // Splats only have to look right, and lie anywhere on smooth or shiny parts. So they are trained on for a while with
+  // a guess, from each photo, of which way every surface faces. Shine still leaves holes. Those up to 15% of the thing's size are closed,
+  // and `hem.py` tidies the wider ones, which are sides that no photo shows.
+  async function solid(ply, ball, signal) {
+    const data = empty('solid')
+    fs.symlinkSync(photos, path.join(data, 'images'), 'junction')
+    fs.mkdirSync(path.join(data, 'sparse'))
+    fs.symlinkSync(model.path, path.join(data, 'sparse/0'), 'junction')
+    fs.symlinkSync(only?.masks ?? masks.labels, path.join(data, 'masks'), 'junction')
+    await spirula(signal, ['geometry', data, '--normal-format', 'jpg'])
+    await spirula(signal, ['train', 'meshing', '--data', data, '--init-ply', ply, '--mask-mode', 'segment_and_ignore', '--normal-supervision-weight', '0.2', '--num-iterations', '3000', '--max-resolution', '1280', '--cap-max', '300000',
+      '--output-dir-prefix', data, '--output-dir-name', 'run', '--disable-viewer', '1']) // its viewer would listen on the network, and Windows asks an administrator about that
+    const out = path.join(data, 'model.glb')
+    const step = String((2 * ball[3]) / FINENESS)
+    await spirula(signal, ['mesh', path.join(data, 'run'), '--data', data, '--method', 'tsdf', '--tsdf-voxel', step, '--max-cameras', '160', '--fill-hole-ratio', '0.15', '--format', 'glb+jpg', '--color', 'texture', '--texture-size', '4096', '--output', out])
+    await run(python, [path.join(engine, 'hem.py'), out, step], log, signal)
+    await run(python, [path.join(engine, 'paint.py'), out, ply, model.path], log, signal).catch((err) => { signal.throwIfAborted(); log.write(`The solid model stays as it was: ${err.message}\n`) })
+    return out
   }
 
   // The next photos that nobody has taken on yet, all from one lens.
@@ -87,8 +132,8 @@ export function createBuilder({ dir, settings: { mode, hide }, lenses, lensOf, t
     while (batch.length) {
       trainer?.hold(early.signal.aborted || waiting().length - batch.length > BEHIND)
       await ahead
-      // Masks for the next photos are made while these are matched.
-      const next = nextBatch(batch)
+      // Masks for the next photos are made while these are matched. For something in the hand both need the graphics card, and get in each other's way.
+      const next = held ? [] : nextBatch(batch)
       ahead = masked(next, signal)
       ahead.catch(() => {}) // heard when its turn comes
       const lens = lensOf(batch[0])
@@ -126,6 +171,13 @@ export function createBuilder({ dir, settings: { mode, hide }, lenses, lensOf, t
     model = { path: found.path, view, walk: walkOf(cams), placed: cams.length, doubtful: found.doubtful, missed: tried.filter((name) => !found.placed.includes(name)).map(numberOf) }
     onPlaced(model.placed)
     onPlan(floorPlan(cams, view.up), Math.max(...tried.map(numberOf)))
+    only = null
+    if (final && held) await rest() // the last solve can turn its front against its back, and what was trained before would stay as a shadow
+    if (final && mode === 'object' && !settings.around) {
+      await rest() // it was trained on everything in the photos
+      onStage('alone')
+      only = await alone(found.placed, signal).catch((err) => { signal.throwIfAborted(); log.write(`The whole scene stays: ${err.message}\n`); return null })
+    }
     train(settings)
   }
 
@@ -137,11 +189,11 @@ export function createBuilder({ dir, settings: { mode, hide }, lenses, lensOf, t
     trainer ??= {
       splats, size,
       ...createTrainer({
-        python, worker: path.join(engine, 'worker.py'), out: at('map'), splats: Math.round(splats * (mode === 'room' ? 1 : OBJECT_SHARE)), size, held, log, onStep,
+        python, worker: path.join(engine, 'worker.py'), out: at('map'), splats: Math.round(splats * (mode === 'room' ? 1 : OBJECT_SHARE)), size, held: held || Boolean(only), log, onStep,
         onPreview: ({ file, photos: placed }) => onPreview({ file: path.relative(at(), file).replaceAll('\\', '/'), view: model.view, placed }),
       }),
     }
-    trainer.update({ model: model.path, photos, masks: moving.length ? masks.labels : null })
+    trainer.update({ model: model.path, photos, masks: only?.masks ?? (moving.length ? masks.labels : null) })
   }
 
   function rest() {
@@ -175,7 +227,16 @@ export function createBuilder({ dir, settings: { mode, hide }, lenses, lensOf, t
     try {
       const { ply, spz } = await trainer.finish(settings.steps, signal)
       const { path: _, ...known } = model
-      return { ply, spz, ...known }
+      if (mode === 'room' || (mode === 'object' && !only)) return { ply, spz, ...known }
+      onStage('solid')
+      await rest() // the card is needed for the surface
+      const ball = only?.ball ?? ballOf(model.path)
+      const near = Object.fromEntries([ply, spz].map((file) => [path.extname(file), at(`near${path.extname(file)}`)]))
+      crop(ply, near['.ply'], ball)
+      crop(spz, near['.spz'], ball)
+      await run(python, [path.join(engine, 'clean.py'), near['.ply'], near['.spz'], model.path, only?.masks ?? masks.labels], log, signal).catch((err) => { signal.throwIfAborted(); log.write(`The smoke stays: ${err.message}\n`) })
+      const glb = await solid(near['.ply'], ball, signal).catch((err) => { signal.throwIfAborted(); log.write(`No solid model: ${err.message}\n`); return null })
+      return { ply: near['.ply'], spz: near['.spz'], glb, ...known }
     } finally {
       await rest()
     }

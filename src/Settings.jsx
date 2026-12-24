@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { onPhone, post } from './api.js'
+import { look, LOOKS, setLook } from './look.js'
 import { DETAIL, detailOf, SETTINGS } from './options.js'
 
 // Opens over the page. Escape, the back gesture's tap outside, or Close puts it away.
@@ -39,6 +41,45 @@ export function Settings({ values, locked, onChange, groups = ['Building', 'Scan
   })
 }
 
+export function Look() {
+  const [value, setValue] = useState(look)
+  return (
+    <section>
+      <h3>This app</h3>
+      <Segments name="Look" options={LOOKS} value={value} onPick={(id) => { setLook(id); setValue(id) }} note={LOOKS[value].hint} />
+    </section>
+  )
+}
+
+// The folder on the laptop with all scans. Both pages can pick a drive, and the laptop any other folder.
+export function Home({ move }) {
+  const [home, setHome] = useState(null)
+  const [error, setError] = useState(null)
+  const moving = move?.share != null
+  useEffect(() => { if (!moving) fetch('/api/home').then((res) => res.json()).then(setHome, () => {}) }, [moving])
+  if (!home) return null
+  const go = (path) => { setError(null); post(path).catch((err) => setError(err.message)) }
+  const pick = ({ folder }) => { if (confirm(`Move all scans to ${folder}? The app is busy until that is done.`)) go(`move?to=${encodeURIComponent(folder)}`) }
+  const wrong = error ?? move?.error
+  return (
+    <section className="home">
+      <h3>Where all scans are kept</h3>
+      {moving
+        ? <p aria-live="polite">Moving your scans, {Math.round(move.share * 100)}% done<progress value={move.share} /></p>
+        : <>
+          <p>{home.folder}<br />{room(home.free)} free on this drive</p>
+          {wrong && <p className="warn" role="alert">{wrong}</p>}
+          <div className="files">
+            {home.others.map((place) => <button key={place.folder} onClick={() => pick(place)}>Move to {place.folder.slice(0, 2)} ({room(place.free)} free)</button>)}
+            {!onPhone && <button onClick={() => go('move')}>Move to another folder</button>}
+          </div>
+        </>}
+    </section>
+  )
+}
+
+const room = (bytes) => `${Math.floor(bytes / 2 ** 30).toLocaleString('en')} GB`
+
 function Control({ name, hint, options, many, min, max, step, value, off, onChange }) {
   if (many) {
     return (
@@ -47,6 +88,7 @@ function Control({ name, hint, options, many, min, max, step, value, off, onChan
         {Object.entries(options).map(([id, { label }]) => (
           <label key={id}><input type="checkbox" checked={value.includes(id)} onChange={() => onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id])} />{label}</label>
         ))}
+        <p>{hint}</p>
       </fieldset>
     )
   }

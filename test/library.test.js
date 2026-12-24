@@ -23,7 +23,7 @@ test('a scan from before settings existed gets them, and keeps its photos', () =
   fs.writeFileSync(path.join(library, 'a', 'state.json'), JSON.stringify({ name: 'Old', mode: 'held', stage: 'done', frames: 30, w: 1440, h: 1920, map: {} }))
   const scan = loadScans(library).get('a')
   assert.equal(scan.settings.mode, 'held')
-  assert.equal(scan.settings.steps, 4000)
+  assert.equal(scan.settings.steps, 12000)
   assert.equal(scan.lenses[lensOf(scan, 12)].w, 1440)
   assert.equal(brief(scan).frames, 30)
   fs.rmSync(library, { recursive: true })

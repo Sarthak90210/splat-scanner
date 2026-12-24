@@ -1,5 +1,6 @@
+import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, dialog, Menu, nativeImage, Notification, powerSaveBlocker, shell } from 'electron'
+import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, Notification, powerSaveBlocker, session, shell } from 'electron'
 import { progressOf } from '../src/progress.js'
 import { startServer } from '../server/index.js'
 
@@ -26,12 +27,34 @@ else {
   app.whenReady().then(open).catch((err) => { dialog.showErrorBox('Splat Scanner could not start', err.stack); app.exit(1) })
 }
 
+// The folder the scans were moved to. Asks when it is gone, because an empty gallery would look like lost scans.
+function findLibrary(usual, home) {
+  if (!fs.existsSync(home)) return usual
+  const folder = fs.readFileSync(home, 'utf8')
+  while (folder !== usual && !fs.existsSync(folder)) {
+    const choice = dialog.showMessageBoxSync({
+      type: 'warning', buttons: ['Try again', 'Use Documents this time', 'Close'], defaultId: 0, cancelId: 2, noLink: true,
+      message: 'Your scans folder cannot be found', detail: `It should be at ${folder}\n\nConnect the drive it is on and try again. Or use the scans folder in Documents this time. Your scans on that drive stay as they are.`,
+    })
+    if (choice === 1) return usual
+    if (choice === 2) return null
+  }
+  return folder
+}
+
 async function open() {
+  const usual = path.join(app.getPath('documents'), 'Splat Scans')
+  const home = path.join(app.getPath('userData'), 'scans-folder.txt')
+  const library = process.env.SPLAT_LIBRARY ?? findLibrary(usual, home)
+  if (!library) return app.exit()
   server = await startServer({
-    library: process.env.SPLAT_LIBRARY ?? path.join(app.getPath('documents'), 'Splat Scans'),
+    library,
+    usual,
     tools: path.join(app.isPackaged ? process.resourcesPath : root, 'tools'),
     web: path.join(root, 'web'),
     certDir: path.join(app.getPath('userData'), 'certificate'),
+    chooseFolder: async () => (await dialog.showOpenDialog(window, { title: 'Where should your scans be kept?', buttonLabel: 'Keep scans here', properties: ['openDirectory', 'createDirectory'] })).filePaths[0],
+    remember: (folder) => fs.writeFileSync(home, folder),
     openFolder: (dir) => shell.openPath(dir),
     trash: (dir) => shell.trashItem(path.normalize(dir)),
     // Windows makes these off the main thread, so uploads don't stall while someone scrolls through the photos.
@@ -46,7 +69,9 @@ async function open() {
     },
   })
   Menu.setApplicationMenu(null)
-  window = new BrowserWindow({ width: 1360, height: 860, minWidth: 900, minHeight: 600, backgroundColor: '#e6e8e7', title: 'Splat Scanner',
+  const [chosen] = await session.defaultSession.cookies.get({ name: 'look' }) // see src/look.js
+  const night = chosen?.value === 'dark' || (chosen?.value !== 'light' && nativeTheme.shouldUseDarkColors)
+  window = new BrowserWindow({ width: 1360, height: 860, minWidth: 900, minHeight: 600, backgroundColor: night ? '#1a1c1b' : '#e6e8e7', title: 'Splat Scanner',
     titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: '#7b807e', height: 40 },
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))

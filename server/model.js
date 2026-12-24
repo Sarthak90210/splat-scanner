@@ -1,6 +1,19 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+// The ball around nearly all points of a model that shows one thing: [x, y, z, radius]. A few stray points do not make it larger.
+export function ballOf(model) {
+  const b = fs.readFileSync(path.join(model, 'points3D.bin'))
+  const points = []
+  let p = 8
+  for (let n = Number(b.readBigUInt64LE(0)); n > 0; n--) {
+    points.push([0, 8, 16].map((i) => b.readDoubleLE(p + 8 + i)))
+    p += 51 + Number(b.readBigUInt64LE(p + 43)) * 8
+  }
+  const center = [0, 1, 2].map((i) => median(points.map((v) => v[i])))
+  return [...center, median(points.map((v) => distance(v, center)), 0.95) * 1.4]
+}
+
 // COLMAP names a pair of photos by one number made from both ids: the smaller one times this, plus the larger one.
 export const PAIR = 2147483647
 

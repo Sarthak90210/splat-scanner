@@ -51,7 +51,9 @@ export function openLibrary(root, onChange = () => {}) {
     onChange()
   }
 
-  return { scans, defaults, paceFile: path.join(root, 'pace.json'), dir, nameOf, photo, note, update, create, add, remove, setDefaults }
+  return {
+    scans, defaults, paceFile: () => path.join(root, 'pace.json'), folder: () => root, moved(to) { root = to }, dir, nameOf, photo, note, update, create, add, remove, setDefaults,
+  }
 }
 
 const fresh = (scan) => ({ stage: 'capture', frames: 0, gone: [], missed: [], cover: null, lenses: [], runs: [], shot: 0, placed: null, map: null, error: null, ...scan, preview: null, ready: 0, ends: null })

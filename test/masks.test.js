@@ -13,14 +13,15 @@ const paint = (fill, ...boxes) => {
 }
 
 test('a held object is kept, the hand ignored, and the room called empty', () => {
-  const subject = paint(0, [80, 80, 240, 180], [8, 8, 24, 24]) // the object, and a stray cable
-  const person = paint(255, [80, 140, 130, 180]) // fingers over one corner
-  const mask = heldMask(subject, person, W, H)
+  const object = paint(0, [80, 80, 240, 180], [8, 8, 24, 24]) // and a stray cable
+  const person = paint(255, [60, 60, 320, 240]) // someone behind it, and their hand. They are taken for one with the object
+  const mask = heldMask(object, person, W, H)
   const at = (x, y) => mask[y * W + x]
   assert.equal(at(160, 120), KEEP)
-  assert.equal(at(100, 160), IGNORE, 'fingers')
+  assert.equal(at(160, 210), IGNORE, 'fingers that may hide a part')
   assert.equal(at(70, 120), IGNORE, 'right beside the object')
-  assert.equal(at(300, 220), EMPTY, 'the room')
+  assert.equal(at(315, 235), EMPTY, 'the rest of the person')
+  assert.equal(at(20, 220), EMPTY, 'the room')
   assert.equal(at(16, 16), EMPTY, 'the cable')
 })
 

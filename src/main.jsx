@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import '@fontsource-variable/instrument-sans/wdth.css'
 import App from './App.jsx'
+import { look, setLook } from './look.js'
 import './style.css'
 
 // Missing before iOS 17.4.
@@ -13,4 +14,5 @@ AbortSignal.any ??= (signals) => {
   return either.signal
 }
 
+setLook(look())
 createRoot(document.getElementById('root')).render(<App />)

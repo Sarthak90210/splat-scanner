@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
-import { createBuilds } from '../server/builds.js'
+import { createBuilds, inARow } from '../server/builds.js'
 import { openLibrary } from '../server/library.js'
 
 const jpeg = Buffer.from([0xff, 0xd8])
@@ -122,6 +122,23 @@ test('a stopped build keeps the old map, or the preview when asked', async () =>
   await done()
 })
 
+test('after a stop nothing works on the scan any more, also when its photos just came in', async () => {
+  const { builds, log, scan, done } = setup(40)
+  const a = scan('a')
+  builds.workAhead(a)
+  builds.start(a)
+  await wait(10)
+  await builds.release(a)
+  assert.equal(a.stage, 'capture')
+  const before = [...log]
+  assert.equal(before.at(-1), 'close a')
+  await wait(150)
+  assert.deepEqual(log, before)
+  builds.start(a)
+  await until(() => a.stage === 'done')
+  await done()
+})
+
 test('a failed build says why and does not hold up the line', async () => {
   const { builds, scan, done } = setup()
   const [a, b] = [scan('broken'), scan('b')]
@@ -144,4 +161,9 @@ test('a new map replaces one that a page is still loading', async () => {
   assert.equal(a.error, null)
   assert.deepEqual([a.map.placed, a.map.total], [3, 3])
   await s.done()
+})
+
+test('a long row of photos that found no place is a hole in the map, a few are not', () => {
+  assert.deepEqual(inARow([9, 5, 6, 7, 8, 4, 3, 2, 20, 21, 40]), [[2, 9]])
+  assert.deepEqual(inARow([1, 2, 3, 4, 5, 6, 7]), [])
 })

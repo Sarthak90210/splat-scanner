@@ -10,11 +10,23 @@ import { looseEnd, Plan, usePlan } from './Plan.jsx'
 
 const LOOSE = 6 // photos in a row that did not connect before the phone says so
 const SIZE = { width: { ideal: 1920 }, height: { ideal: 1440 } }
-const BACK = { ...SIZE, facingMode: { ideal: 'environment' } }
+const BACK = { facingMode: { ideal: 'environment' } }
 
-const openCamera = (video) => navigator.mediaDevices.getUserMedia({ audio: false, video }).catch((err) => {
-  throw err.name === 'NotAllowedError' ? new Error('Camera access is off. Reload this page and allow the camera.') : err
-})
+// Safari does not let a page set the shutter. But at 60 pictures a second it is never open longer than 1/60 s, so moving blurs less.
+let picture = { ...SIZE, frameRate: { ideal: 60 } }
+
+async function openCamera(which) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...picture, ...which } }).catch((err) => {
+    throw err.name === 'NotAllowedError' ? new Error('Camera access is off. Reload this page and allow the camera.') : err
+  })
+  const [track] = stream.getVideoTracks()
+  const { width, height } = track.getSettings()
+  if (picture !== SIZE && width * height < SIZE.width.ideal * SIZE.height.ideal) { // this camera is only that quick with a smaller picture
+    picture = SIZE
+    await track.applyConstraints(SIZE).catch(() => {})
+  }
+  return stream
+}
 
 // Asks for the camera and motion sensors, then calls `open` to get the scan the photos belong to.
 export async function startCapture(open) {
@@ -38,13 +50,11 @@ export default function Capture({ first, wide, motion, adding, scan, latest = sc
   const passes = [...laps, EXTRA]
   const firstPass = adding ? laps.length : 0
   const video = useRef(null)
-  const live = useRef({ queue: [], filled: new Set(), pass: firstPass, uploading: false, encoding: false, total: scan.frames, inPass: 0, further: false }).current
+  const live = useRef({ queue: [], filled: new Set(), pass: firstPass, uploading: false, encoding: false, total: scan.frames, inPass: 0 }).current
   live.settings = settings
-  // Pauses once the photos aimed for are in. The user can go on.
-  const isFull = () => !live.further && !adding && live.total >= live.settings.goal
   const [stream, setStream] = useState(first)
   const [lens, setLens] = useState('main')
-  const [ui, setUi] = useState({ frames: scan.frames, filled: 0, pass: firstPass, sector: null, hint: null, sending: 0, flash: 0, lost: false })
+  const [ui, setUi] = useState({ frames: scan.frames, filled: 0, pass: firstPass, sector: null, hint: null, sending: 0, flash: 0 })
   const [started, setStarted] = useState(false)
   const [flash, setFlash] = useState(null) // null when this camera has no light the page can use
   const [finishing, setFinishing] = useState(false)
@@ -89,7 +99,6 @@ export default function Capture({ first, wide, motion, adding, scan, latest = sc
     const crop = pixelReader(256, 256)
     const recent = []
     let lastDir = null
-    let lostFor = 0
     let lastTime = performance.now()
 
     const tick = () => {
@@ -100,29 +109,24 @@ export default function Capture({ first, wide, motion, adding, scan, latest = sc
       // Blur only shows at full resolution, so sharpness uses an unscaled centre crop.
       const sharpness = sharpnessOf(crop(v, (w - 256) / 2, (h - 256) / 2, 256, 256), 256)
       recent.push(sharpness)
-      if (recent.length > 125) recent.shift() // ten seconds, so a shaky moment can't become the norm
+      if (recent.length > 8) recent.shift() // two thirds of a second, so all of them show about the same thing
       const pass = passes[live.pass]
       const dir = mode === 'held' ? null : live.direction // the phone stays still, so its direction says nothing
       const tilted = !dir || tiltOk(pass, dir.pitch, live.basePitch)
       const verdict = judge({
-        mode, brightness: mean(gray), sharpness, usualSharpness: median(recent), turnSpeed: live.turnSpeed ?? 0,
+        mode, brightness: mean(gray), sharpness, sharpest: Math.max(...recent), turnSpeed: live.turnSpeed ?? 0,
         change: difference(gray, live.lastGray), sinceLast: performance.now() - lastTime, gap: 1000 / live.settings.pace, minTurn: turnFor(live.settings.goal, laps.length),
         turned: mode === 'object' && dir && !pass.extra ? (lastDir ? turnBetween(dir, lastDir) : Infinity) : null,
-        // In the hand, the room behind stays still and says nothing. Between laps, the phone has to leave the last view.
-        shared: live.lastGray && mode !== 'held' && tilted ? sharedView(live.lastGray, gray) : null, known: live.cover?.known(), lost: lostFor > 0,
-        queued: live.queue.length, sizeOk: !live.w || (live.w === w && live.h === h),
+        // In the hand, the room behind stays still and says nothing.
+        shared: live.lastGray && mode !== 'held' ? sharedView(live.lastGray, gray) : null, queued: live.queue.length,
       })
-      lostFor = verdict.lost ? lostFor + 1 : 0
-      const lost = lostFor > 3 // a quarter of a second, so one bad frame doesn't count
-      show({ lost, hint: verdict.lost && !lost ? null : verdict.hint ?? (tilted ? null : pass.fix), sector: dir ? sectorOf(dir.heading) : null })
-      if (!verdict.take || !tilted || isFull()) return
+      show({ hint: verdict.hint ?? (tilted ? null : pass.fix), sector: dir ? sectorOf(dir.heading) : null })
+      if (!verdict.take) return
 
       live.cover?.photo()
       live.lastGray = gray
       lastDir = dir
       lastTime = performance.now()
-      live.w = w
-      live.h = h
       live.encoding = true
       live.canvas ??= document.createElement('canvas')
       const { canvas } = live
@@ -131,12 +135,10 @@ export default function Capture({ first, wide, motion, adding, scan, latest = sc
       canvas.getContext('2d').drawImage(v, 0, 0)
       canvas.toBlob((blob) => {
         live.queue.push({ blob, w, h, lens })
-        URL.revokeObjectURL(live.lastPhoto)
-        live.lastPhoto = URL.createObjectURL(blob)
         live.encoding = false
         live.total++
         live.inPass++
-        if (dir && !pass.extra) {
+        if (dir && tilted && !pass.extra) { // only what belongs to this lap fills its ring
           live.filled.add(sectorOf(dir.heading))
           if (live.pass === 0) live.pitches = [...(live.pitches ?? []), dir.pitch]
         }
@@ -158,16 +160,16 @@ export default function Capture({ first, wide, motion, adding, scan, latest = sc
     if (can.torch) extra.torch = Boolean(torch)
     // Otherwise the phone shifts its white balance as you walk, and the map averages the colours.
     if (lockColour && can.whiteBalanceMode?.includes('manual')) extra.whiteBalanceMode = 'manual'
-    return track.applyConstraints({ ...SIZE, advanced: [extra] })
+    return track.applyConstraints({ ...picture, advanced: [extra] })
   }
 
-  const cameraFor = (lens) => (lens === 'wide' ? { ...SIZE, deviceId: { exact: wide } } : BACK)
+  const cameraFor = (lens) => (lens === 'wide' ? { deviceId: { exact: wide } } : BACK)
   const switchLens = async () => {
     const next = lens === 'main' ? 'wide' : 'main'
     stream.getTracks().forEach((t) => t.stop()) // iPhone opens only one camera at a time
     try {
       const opened = await openCamera(cameraFor(next))
-      Object.assign(live, { lastGray: null, w: null, h: null }) // the same view looks different through it
+      live.lastGray = null // the same view looks different through it
       setFlash(null)
       setLens(next)
       setStream(opened)
@@ -208,12 +210,6 @@ export default function Capture({ first, wide, motion, adding, scan, latest = sc
     show({ pass: live.pass, filled: 0 })
   }
 
-  const takeMore = () => {
-    live.further = true
-    if (lastLap && lapDone) nextPass()
-    else show({ hint: null })
-  }
-
   const finish = async (build) => {
     setFinishing(true)
     while (live.encoding || live.queue.length) await new Promise((r) => setTimeout(r, 200))
@@ -231,10 +227,10 @@ export default function Capture({ first, wide, motion, adding, scan, latest = sc
   const lapDone = passDone(live.filled)
   const lastLap = ui.pass === laps.length - 1
   const enough = ui.frames >= minFrames
-  const full = isFull()
+  const full = !adding && live.total >= settings.goal
   // The laptop knows for certain which photos connect, a little later than the phone can guess it.
-  const gap = plan && !ui.lost && looseEnd(plan).loose >= LOOSE && looseEnd(plan)
-  const message = gap ? `The last ${gap.loose} photos did not connect. Go back to this view` : full ? `All ${live.total} photos are in. Keep going if a part is missing` : lapDone ? 'Lap complete' : offline ? 'Lost the laptop. Check the Wi-Fi' : ui.hint
+  const gap = plan && looseEnd(plan).loose >= LOOSE && looseEnd(plan)
+  const message = gap ? `The last ${gap.loose} photos did not connect. Go back to this view` : offline ? 'Lost the laptop. Check the Wi-Fi' : ui.hint ?? (full ? `All ${live.total} photos are in. Keep going if a part is missing` : lapDone ? 'Lap complete' : null)
 
   return (
     <main className="capture">
@@ -242,7 +238,6 @@ export default function Capture({ first, wide, motion, adding, scan, latest = sc
         if (flash == null && stream.getVideoTracks()[0].getCapabilities?.().torch) setFlash(false)
       }} />
       {settings.overlay && <Coverage video={video} live={live} />}
-      {ui.lost && !full && <img className="ghost" src={live.lastPhoto} alt="The last photo, to line up with" />}
       {gap && <img className="ghost" src={photo(scan, gap.last)} alt="The last photo that connected, to line up with" />}
       <div key={ui.flash} className={ui.flash ? 'flash' : ''} />
       <header>
@@ -260,7 +255,7 @@ export default function Capture({ first, wide, motion, adding, scan, latest = sc
       {flash && !started && <p className="hint">Flash suits matte things. On shiny ones it leaves moving glare. Keep it on for the whole scan.</p>}
       {error
         ? <p className="hint warn" role="alert">{error}</p>
-        : message && <p className={`hint ${!gap && (lapDone || full) ? 'good' : 'warn'}`} aria-live="polite">{message}</p>}
+        : message && <p className={`hint ${gap || offline || ui.hint ? 'warn' : 'good'}`} aria-live="polite">{message}</p>}
       {!started ? (
         <footer>
           <button className="primary" onClick={start}>{MODES[mode].aim}</button>
@@ -268,14 +263,11 @@ export default function Capture({ first, wide, motion, adding, scan, latest = sc
       ) : <footer>
         <Ring filled={live.filled} sector={ui.sector} label={ui.frames} />
         <div className="actions">
-          {full
-            ? <button onClick={takeMore} disabled={finishing}>Keep going</button>
-            : ui.lost ? <button onClick={() => { live.lastGray = null }} disabled={finishing}>Carry on from here</button>
-            : !pass.extra && (
-              <button className={lapDone && !lastLap ? 'primary' : ''} onClick={nextPass} disabled={finishing}>
-                {lastLap ? 'Take extra photos' : lapDone ? 'Next lap' : 'Skip to next lap'}
-              </button>
-            )}
+          {!pass.extra && (
+            <button className={lapDone && !lastLap ? 'primary' : ''} onClick={nextPass} disabled={finishing}>
+              {lastLap ? 'Take extra photos' : lapDone ? 'Next lap' : 'Skip to next lap'}
+            </button>
+          )}
           <button className={lastLap || pass.extra || full ? 'primary' : ''} onClick={() => finish(true)} disabled={!enough || finishing}>
             {finishing ? `Sending ${ui.sending} photos` : enough ? 'Build the map' : `${minFrames - ui.frames} more photos needed`}
           </button>
@@ -292,17 +284,19 @@ function Coverage({ video, live }) {
     const cover = live.cover = createCoverage()
     const ctx = canvas.current.getContext('2d')
     let next
-    const draw = () => {
+    let last = 0
+    const draw = (now) => {
       next = requestAnimationFrame(draw)
       const v = video.current
-      if (!v?.videoWidth || document.hidden || v.currentTime === live.drawn) return
+      if (!v?.videoWidth || document.hidden || v.currentTime === live.drawn || now - last < 25) return // every other picture is enough
+      last = now
       live.drawn = v.currentTime
       const [w, h] = [Math.round(v.videoWidth / 2), Math.round(v.videoHeight / 2)]
       if (canvas.current.width !== w || canvas.current.height !== h) Object.assign(canvas.current, { width: w, height: h })
       cover.frame(v)
       cover.draw(ctx, w, h)
     }
-    draw()
+    draw(performance.now())
     return () => { cancelAnimationFrame(next); cover.close(); live.cover = null }
   }, [])
   return <canvas ref={canvas} className="coverage" aria-hidden="true" />

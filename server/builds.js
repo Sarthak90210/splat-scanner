@@ -3,6 +3,18 @@ import { countOf, lensOf, numberOf, recent, resting } from './library.js'
 import { createPace } from './pace.js'
 import { createBuilder } from './pipeline.js'
 
+const HOLE = 8 // so many photos in a row that could not be placed leave a part of the map empty
+
+// The stretches of a scan that are missing from its map, as [first, last].
+export function inARow(missed) {
+  const runs = []
+  for (const n of [...missed].sort((a, b) => a - b)) if (runs.at(-1)?.[1] === n - 1) runs.at(-1)[1] = n; else runs.push([n, n])
+  return runs.filter(([first, last]) => last - first + 1 >= HOLE)
+}
+
+// Whether only the thing on the table goes into the map.
+const alone = (scan) => scan.settings.mode === 'object' && !scan.settings.around
+
 // Decides what the graphics card works on: one build at a time, and otherwise the photos that are coming in.
 export function createBuilds({ library, tools, onDone = () => {}, makeBuilder = createBuilder }) {
   const { scans, dir, update, note } = library
@@ -70,7 +82,7 @@ export function createBuilds({ library, tools, onDone = () => {}, makeBuilder = 
         ahead = open(scan)
       }
       const mine = ahead
-      mine.time = pace.start({ catchup: mine.photosLeft(), cameras: countOf(scan), training: scan.settings.steps * Math.max(1, countOf(scan) / 300) }, (began, ends) => {
+      mine.time = pace.start({ catchup: mine.photosLeft(), cameras: countOf(scan), alone: alone(scan) ? countOf(scan) : 0, training: scan.settings.steps * Math.max(1, countOf(scan) / 300), solid: alone(scan) || scan.settings.mode === 'held' ? countOf(scan) : 0 }, (began, ends) => {
         note(scan, { ends, share: Math.max(scan.share, (Date.now() - began) / (ends - began)) })
       })
       // Photos that are being worked through already are not thrown away. That goes on, and the build joins in after it.
@@ -94,16 +106,18 @@ export function createBuilds({ library, tools, onDone = () => {}, makeBuilder = 
   }
 
   // Makes a result the scan's map. A finished build also has a PLY, a stopped one does not.
-  function keep(scan, { spz, ply, view, walk, placed, doubtful, missed }) {
+  function keep(scan, { spz, ply, glb, view, walk, placed, doubtful, missed }) {
     const total = missed ? placed + missed.length : Math.min(scan.ready, countOf(scan)) // photos it had to go by
     // A page may be loading the old one. Windows lets it go on reading a deleted file, but not a replaced one.
     const swap = (from, to) => { fs.rmSync(to, { force: true }); fs.renameSync(from, to) }
     swap(spz, dir(scan, 'map.spz'))
     if (ply) swap(ply, dir(scan, 'map.ply'))
     else fs.rmSync(dir(scan, 'map.ply'), { force: true })
+    if (glb) swap(glb, dir(scan, 'model.glb'))
+    else fs.rmSync(dir(scan, 'model.glb'), { force: true })
     for (const old of ['cropped map.spz', 'cropped map.ply']) fs.rmSync(dir(scan, old), { force: true })
     if (walk) fs.writeFileSync(dir(scan, 'walk.json'), JSON.stringify(walk))
-    update(scan, { stage: 'done', preview: null, missed: missed ?? scan.missed, map: { view, placed, total, doubtful, ply: Boolean(ply), walk: Boolean(walk), built: Date.now() } })
+    update(scan, { stage: 'done', preview: null, missed: missed ?? scan.missed, map: { view, placed, total, doubtful, holes: inARow(missed ?? scan.missed), ply: Boolean(ply), solid: Boolean(glb), walk: Boolean(walk), built: Date.now() } })
   }
 
   // One build at a time, so each gets the whole graphics card. The rest wait their turn.
@@ -141,7 +155,8 @@ export function createBuilds({ library, tools, onDone = () => {}, makeBuilder = 
     first(scan) { if (queue.includes(scan)) { queue.sort((a, b) => (b === scan) - (a === scan)); number() } },
     busy: (scan) => job?.scan === scan || queue.includes(scan),
     building: () => job?.scan ?? null,
-    async release(scan) { await stop(scan); if (ahead?.scan === scan) await drop() },
+    // Nothing works on the scan any more after this, also not ahead of time.
+    async release(scan, keepMap) { await stop(scan, keepMap); if (ahead?.scan === scan) await drop() },
     async close() { queue.length = 0; job?.control.abort(); await job?.finished; await drop() },
   }
 }

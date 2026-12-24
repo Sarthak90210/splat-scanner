@@ -7,41 +7,44 @@ export const KEEP = 255
 export const EMPTY = 190 // known to be empty space, so nothing may be built there
 export const IGNORE = 0
 
+const HAND = 0.4 // how far from the object fingers may still hide a part of it, as a share of its size
 const CELL = 8 // shapes are worked out on a coarse grid, which is quick and plenty accurate
 
-// For something held in the hand. The cut-out also catches cables and the like, so only its
+// For something held in the hand. The cut-out can also catch other small things, so only its
 // large pieces count. Close around them the cut-out can be wrong, so that area is ignored
-// and only what is clearly outside is called empty.
-export function heldMask(subject, person, width, height) {
+// and only what is clearly outside is called empty. The person layer often covers the object
+// too, so it only says where a hand may hide a part of it: on skin near the object.
+export function heldMask(object, person, width, height) {
   const cols = Math.ceil(width / CELL)
   const rows = Math.ceil(height / CELL)
-  const wanted = (i) => subject[i] > 127 && person[i] > 127
   const grid = new Uint8Array(cols * rows)
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const y = Math.min(height - 1, r * CELL + CELL / 2)
       const x = Math.min(width - 1, c * CELL + CELL / 2)
-      if (wanted(y * width + x)) grid[r * cols + c] = 1
+      if (object[y * width + x] > 127) grid[r * cols + c] = 1
     }
   }
   const pieces = connected(grid, cols, rows)
   const largest = Math.max(0, ...pieces.map((p) => p.length))
-  const object = pieces.filter((p) => p.length >= largest * 0.2).flat().map((i) => [i % cols, Math.floor(i / cols)])
+  const cells = pieces.filter((p) => p.length >= largest * 0.2).flat().map((i) => [i % cols, Math.floor(i / cols)])
 
   const kept = new Uint8Array(cols * rows)
-  for (const [c, r] of object) around(c, r, 1, (x, y) => { if (x >= 0 && y >= 0 && x < cols && y < rows) kept[y * cols + x] = 1 })
-  const near = hullSpans(object, 2)
+  for (const [c, r] of cells) around(c, r, 1, (x, y) => { if (x >= 0 && y >= 0 && x < cols && y < rows) kept[y * cols + x] = 1 })
+  const near = hullSpans(cells, 2)
+  const reach = hullSpans(cells, 2 + Math.round(Math.sqrt(cells.length) * HAND))
 
   const mask = new Uint8Array(width * height).fill(EMPTY)
   for (let y = 0; y < height; y++) {
     const r = Math.floor(y / CELL)
     const [from, to] = near.get(r) ?? [1, 0]
+    const [first, end] = reach.get(r) ?? [1, 0]
     for (let x = 0; x < width; x++) {
       const i = y * width + x
       const c = Math.floor(x / CELL)
-      if (person[i] <= 127) mask[i] = IGNORE
-      else if (subject[i] > 127 && kept[r * cols + c]) mask[i] = KEEP
+      if (object[i] > 127 && kept[r * cols + c]) mask[i] = KEEP
       else if (c >= from && c <= to) mask[i] = IGNORE
+      else if (person[i] <= 127 && c >= first && c <= end) mask[i] = IGNORE
     }
   }
   return mask
@@ -117,14 +120,14 @@ function eachPhoto(dir, { part = 0, parts = 1 }, visit) {
 }
 
 // Spirula numbers its masks in the sorted order of the photos. COLMAP wants "<photo>.png" with 0 for skip.
-export function combine({ photos, people, subject, labels, colmap, ...share }) {
+export function combine({ photos, people, object, labels, colmap, ...share }) {
   eachPhoto(photos, share, (photo, i) => {
     const frame = `frame_${String(i).padStart(5, '0')}.png`
     const person = readGray(path.join(people, frame))
-    const mask = subject
-      ? heldMask(readGray(path.join(subject, frame)).gray, person.gray, person.width, person.height)
+    const mask = object
+      ? heldMask(readGray(path.join(object, frame)).gray, person.gray, person.width, person.height)
       : person.gray.map((v) => (v > 127 ? KEEP : IGNORE))
     writeGray(path.join(labels, `${photo}.png`), mask, person.width, person.height)
-    if (subject) writeGray(path.join(colmap, `${photo}.png`), mask.map((v) => (v === KEEP ? 255 : 0)), person.width, person.height)
+    if (object) writeGray(path.join(colmap, `${photo}.png`), mask.map((v) => (v === KEEP ? 255 : 0)), person.width, person.height)
   })
 }

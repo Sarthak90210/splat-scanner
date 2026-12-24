@@ -6,7 +6,7 @@ import { HEIC, importFiles } from './import.js'
 import { SETTINGS } from './options.js'
 import { count, describe, doing, isBuilding, progressOf, timeLeft } from './progress.js'
 import Photos, { photo, thumb } from './Photos.jsx'
-import { Settings, Sheet } from './Settings.jsx'
+import { Home, Look, Settings, Sheet } from './Settings.jsx'
 import Splat from './Splat.jsx'
 
 const Viewer = lazy(() => import('./Viewer.jsx')) // large, and only needed once a map is open
@@ -52,14 +52,15 @@ export default function App() {
       {scan
         // Before its first map, going back to a scan means carrying on with its laps.
         ? <Scan key={scan.id} scan={scan} minFrames={state.minFrames} onClose={() => open('')} onError={fail} onShoot={() => shoot(Boolean(scan.map) || scan.stage !== 'capture', () => post(`resume?id=${scan.id}`))} />
-        : <Gallery scans={state.scans} defaults={state.defaults} onOpen={open} onStart={start} onError={fail} />}
+        : <Gallery scans={state.scans} defaults={state.defaults} move={state.move} onOpen={open} onStart={start} onError={fail} />}
       {!onPhone && <Label url={state.phoneUrl} scan={scan} first={!state.scans.length || (scan && !scan.frames)} />}
       {(error || offline) && <p className="notice" role="alert">{error ?? 'Lost contact with the laptop app. Trying again.'}</p>}
+      {!error && !offline && state.move?.share != null && <p className="notice" role="status">Your scans are being moved, {Math.round(state.move.share * 100)}% done. You can use the app again when that is finished.</p>}
     </>
   )
 }
 
-function Gallery({ scans, defaults, onOpen, onStart, onError }) {
+function Gallery({ scans, defaults, move, onOpen, onStart, onError }) {
   const [sheet, setSheet] = useState(null)
   return (
     <main className="gallery">
@@ -93,6 +94,8 @@ function Gallery({ scans, defaults, onOpen, onStart, onError }) {
       {sheet === 'settings' && (
         <Sheet title="Settings for new scans" onClose={() => setSheet(null)}>
           <Settings values={defaults} onChange={(changes) => post('defaults', changes).catch(onError)} />
+          <Look />
+          <Home move={move} />
         </Sheet>
       )}
     </main>
@@ -144,7 +147,7 @@ function Scan({ scan, minFrames, onClose, onShoot, onError }) {
         : shown
           ? <Suspense><Viewer src={src} view={shown.view} name={scan.name} {...(!scan.preview && {
             walk: scan.map.walk && `/api/walk?id=${scan.id}&v=${scan.map.built}`, scale: scan.map.scale, onScale: (metres) => act(`scale?metres=${metres}`),
-            crop: scan.map.crop, whole: `${map}&whole`, onCrop: (ball) => act('crop', ball),
+            glb: scan.map.solid && `/api/model.glb?id=${scan.id}&v=${scan.map.built}`, crop: scan.map.crop, whole: `${map}&whole`, onCrop: (ball) => act('crop', ball),
           })} /></Suspense>
           : scan.frames > 0
             ? <div className="forming"><Splat src={thumb(scan, scan.live ? scan.latest : scan.cover)} shape={scan.shape} progress={progressOf(scan)} alt="" /></div>
@@ -199,9 +202,11 @@ function Status({ scan, adding }) {
   if (scan.stage === 'capture') {
     return <p className="status">{describe(scan)}{scan.ready > 0 && `. ${scan.ready.toLocaleString('en')} are already processed`}{scan.preview && `. This is a rough map from ${count(scan.preview.placed)}`}</p>
   }
-  const { placed, total = scan.frames } = scan.map
+  const { placed, total = scan.frames, holes = [] } = scan.map
   const fresh = scan.frames - total
-  return <p className="status">{placed.toLocaleString('en')} of {count(total)} are in this map{total - placed > total * 0.15 && '. The rest did not overlap enough. More photos in between can bring them in'}{scan.map.doubtful && '. Some parts may not line up. Photos that show two parts at once fix that'}{fresh > 0 && `. ${count(fresh)} came in later. Build again to add them`}</p>
+  return <p className="status">{placed.toLocaleString('en')} of {count(total)} are in this map{holes.length > 0 && holes.length < 4 && scan.settings.mode === 'room'
+    ? `. Photos ${holes.map((hole) => hole.join(' to ')).join(', ')} did not fit, so what they show may be missing or smeared. Photograph it again, stepping sideways instead of turning`
+    : total - placed > total * 0.15 && '. The rest did not overlap enough. More photos in between can bring them in'}{scan.map.doubtful && '. Some parts may not line up. Photos that show two parts at once fix that'}{fresh > 0 && `. ${count(fresh)} came in later. Build again to add them`}</p>
 }
 
 function Files({ scan, act, onDeleted, onError }) {
@@ -213,6 +218,7 @@ function Files({ scan, act, onDeleted, onError }) {
     <section>
       <h3>Files</h3>
       <div className="files">
+        {scan.map?.solid && <a href={`/api/model.glb?id=${scan.id}`} download={file('glb')}>Save as 3D model (GLB)</a>}
         {scan.map && <a href={`/api/map.spz?id=${scan.id}`} download={file('spz')}>Save as SPZ</a>}
         {scan.map?.ply && <a href={`/api/map.ply?id=${scan.id}`} download={file('ply')}>Save as PLY</a>}
         {!onPhone && <button onClick={() => act('open')}>Open folder</button>}

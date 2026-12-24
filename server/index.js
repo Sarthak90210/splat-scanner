@@ -7,6 +7,7 @@ import { checked, SETTINGS } from '../src/options.js'
 import { createBuilds } from './builds.js'
 import { crop } from './crop.js'
 import { brief, countOf, openLibrary, recent } from './library.js'
+import { copyAll, folderIn, freeAt, places, planMove, removeAll } from './move.js'
 import { isLaptop, lanAddress, listen, phoneKey, readBody, sendFile } from './web.js'
 
 const PHONE_PORT = 5190
@@ -14,19 +15,25 @@ const MIN_FRAMES = 20
 const MAX_PHOTO = 12e6
 const ANSWER_WITHIN = 20000
 
-// `library` is the folder with one folder per scan. `openFolder`, `trash` and `thumbnail` come from Electron.
-export async function startServer({ library: root, tools, web, certDir, openFolder, trash, thumbnail, onChange = () => {}, onDone }) {
+// `library` is the folder with one folder per scan, and `usual` is where that is to begin with. `chooseFolder`, `openFolder`, `trash`
+// and `thumbnail` come from Electron. `remember` gets the new folder when the scans have moved.
+export async function startServer({ library: root, usual = root, tools, web, certDir, chooseFolder, remember, openFolder, trash, thumbnail, onChange = () => {}, onDone }) {
   const key = phoneKey(certDir)
   let version = Date.now()
   const waiting = new Set()
-  const library = openLibrary(root, () => {
+  const changed = () => {
     version++
     for (const answer of waiting) answer()
     waiting.clear()
     onChange()
-  })
+  }
+  const library = openLibrary(root, changed)
   const { scans, dir, photo, update } = library
   const builds = createBuilds({ library, tools, onDone })
+  let move = null // { share } while the scans go to another folder, or { error }
+  let moving = null // that work
+  let writing = 0 // requests that may be changing files right now
+  const quit = new AbortController()
 
   // Pages ask for the next state and get it the moment something changes. These are plain requests, because
   // iPhone Safari tends to refuse WebSockets on a self-signed certificate.
@@ -65,6 +72,20 @@ export async function startServer({ library: root, tools, web, certDir, openFold
     return file
   }
 
+  // The old files go last, once everything has arrived and the new folder is written down.
+  async function moveScans(from, to) {
+    try {
+      await builds.close() // also stops the work on photos that just came in, which changes files until then
+      await copyAll(await planMove(from, to), (share) => { if (share - move.share >= 0.01) { move = { share }; changed() } }, quit.signal)
+      remember(to)
+      library.moved(to)
+      move = await removeAll(from).then(() => null, () => ({ error: `Your scans are in ${to} now. Some old files could not be removed from ${from}. You can delete that folder yourself.` }))
+    } catch (err) {
+      move = { error: `Your scans are still in ${from}. Moving them did not work: ${err.message}` }
+    }
+    changed()
+  }
+
   async function api(req, res, url) {
     const reply = (status, body) => {
       res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
@@ -74,11 +95,13 @@ export async function startServer({ library: root, tools, web, certDir, openFold
     const query = url.searchParams
     const scan = scans.get(query.get('id'))
     const route = `${req.method} ${url.pathname.slice(4)}`
+    // The phone holds on to its photos and tries again.
+    if (req.method === 'POST' && moving) return reply(503, { error: 'Your scans are being moved. This works again in a moment.' })
 
     switch (route) {
       case 'GET /state': {
         if (Number(query.get('seen')) === version) await change()
-        const state = { version, scans: [...scans.values()].reverse().map(brief), defaults: library.defaults, minFrames: MIN_FRAMES }
+        const state = { version, scans: [...scans.values()].reverse().map(brief), defaults: library.defaults, minFrames: MIN_FRAMES, move }
         if (isLaptop(req)) state.phoneUrl = `https://${await lanAddress()}:${phone.address().port}/phone?key=${key}`
         return reply(200, state)
       }
@@ -90,6 +113,28 @@ export async function startServer({ library: root, tools, web, certDir, openFold
         if (!changes) return reply(400, { error: 'That setting is not possible.' })
         library.setDefaults(changes)
         return reply(200, library.defaults)
+      }
+      case 'GET /home': {
+        const folder = library.folder()
+        const others = (await places(usual)).filter((place) => path.relative(path.parse(folder).root, path.parse(place.folder).root))
+        return reply(200, { folder, free: await freeAt(folder), others })
+      }
+      case 'POST /move': {
+        const drive = query.get('to')
+        if (drive ? !(await places(usual)).some((place) => place.folder === drive) : !isLaptop(req)) return reply(400, { error: 'Pick a folder on the laptop itself.' })
+        const place = drive ?? await chooseFolder()
+        if (!place) return reply(200, {})
+        try {
+          const from = library.folder()
+          const to = folderIn(place)
+          await planMove(from, to) // says right away when it can't be done
+          if (builds.building()) throw new Error('A map is being built. Move the scans when it is done.')
+          if (writing > 1 || moving) throw new Error('Something is still being saved. Try again in a moment.')
+          move = { share: 0 }
+          moving = moveScans(from, to).finally(() => { moving = null })
+          changed()
+        } catch (err) { return reply(409, { error: err.message }) }
+        return reply(200, {})
       }
     }
     if (!scan) return reply(404, { error: 'That scan is gone.' })
@@ -111,7 +156,7 @@ export async function startServer({ library: root, tools, web, certDir, openFold
         builds.first(scan)
         return reply(200, brief(scan))
       case 'POST /stop':
-        await builds.stop(scan, query.has('keep'))
+        await builds.release(scan, query.has('keep'))
         return reply(200, brief(scan))
       case 'POST /settings': {
         const changes = checked(await json())
@@ -158,6 +203,8 @@ export async function startServer({ library: root, tools, web, certDir, openFold
       case 'GET /map.spz':
       case 'GET /map.ply':
         return sendFile(res, dir(scan, `${scan.map?.crop && !query.has('whole') ? 'cropped ' : ''}${url.pathname.slice(5)}`))
+      case 'GET /model.glb':
+        return sendFile(res, dir(scan, 'model.glb'))
       case 'POST /open':
         if (!isLaptop(req)) return reply(404, { error: 'Only the laptop can open folders.' })
         await openFolder(dir(scan))
@@ -183,11 +230,13 @@ export async function startServer({ library: root, tools, web, certDir, openFold
       return res.end('<meta name=viewport content="width=device-width"><p style="font:18px system-ui;padding:24px">Scan the QR code on the laptop to open this page.')
     }
     if (url.pathname.startsWith('/api/')) {
+      const writes = req.method === 'POST'
+      if (writes) writing++
       return api(req, res, url).catch((err) => {
         console.error(err)
         if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ error: `The laptop app hit an error: ${err.message}` }))
-      })
+      }).finally(() => { if (writes) writing-- })
     }
     const asset = url.pathname.startsWith('/assets/') ? path.basename(url.pathname) : null
     sendFile(res, asset ? path.join(web, 'assets', asset) : path.join(web, 'index.html'))
@@ -204,6 +253,8 @@ export async function startServer({ library: root, tools, web, certDir, openFold
     building: builds.building,
     scanning: () => [...scans.values()].some(recent),
     async stop() {
+      quit.abort()
+      await moving
       await builds.close()
       for (const server of [phone, laptop]) { server.close(); server.closeAllConnections() }
     },

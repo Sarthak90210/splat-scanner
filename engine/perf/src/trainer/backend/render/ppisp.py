@@ -40,6 +40,7 @@ class Ppisp(ComputePass):
         self._threads = [width, height, 1]
         self._frame_dim = spy.uint2(width, height)
         self._inv_pixels = 1.0 / (width * height)
+        self.share = 1.0  # of the photo that shows anything
 
     def reset(self) -> None:
         r = self._r
@@ -86,7 +87,7 @@ class Ppisp(ComputePass):
         self._dispatch(self._k.adam, "ppisp_adam",
             thread_count=[PPISP_PARAMS, 1, 1],
             params=r.params.storage, moments=r.moments.storage, gradients=r.gradients.storage,
-            view_slot=slot, num_views=len(self._slots), num_used=self.used, inv_pixels=self._inv_pixels,
+            view_slot=slot, num_views=len(self._slots), num_used=self.used, inv_pixels=self._inv_pixels / self.share,
             lr_scale=warmup, visit=visits)
         if update:
             def commit() -> None:

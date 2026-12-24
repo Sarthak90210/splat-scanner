@@ -4,13 +4,13 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { onPhone } from './api.js'
 import Crop from './Crop.jsx'
-import { Film, Home, Picture, Ruler, Part, Turn, Walk, Whole } from './icons.jsx'
+import Firm from './Firm.jsx'
+import { Film, Home, Picture, Ruler, Part, Solid, Turn, Walk, Whole } from './icons.jsx'
 import Measure from './Measure.jsx'
 import { smoothWalk } from './walk.js'
 
-const EASY = 300000 // splats any device draws smoothly. Larger maps are simplified while they move
-const MOST = onPhone ? 1.5e6 : 4e6 // splats drawn at once. Safari closes a page that takes more memory
-const SLOW = 1000 / 40 // ms a frame may take
+// Splats drawn at once. A map with fewer is always drawn whole: simplifying it takes seconds, looks bad and is hardly faster.
+const MOST = onPhone ? 1.5e6 : 4e6 // Safari closes a page that takes more memory
 
 const KEYS = { KeyW: [0, 0, -1], KeyS: [0, 0, 1], KeyA: [-1, 0, 0], KeyD: [1, 0, 0], KeyE: [0, 1, 0], KeyQ: [0, -1, 0] }
 
@@ -30,18 +30,19 @@ function facing({ position, up }, [x, y, z, radius]) {
   return { position: away.map((v, i) => [x, y, z][i] + v * back), target: [x, y, z], up }
 }
 
-export default function Viewer({ src, view, name, walk, scale, onScale, crop, whole, onCrop }) {
+export default function Viewer({ src, view, name, walk, glb, scale, onScale, crop, whole, onCrop }) {
   const [tool, setTool] = useState(null) // 'measure' or 'crop'
   const all = tool === 'crop' && Boolean(crop) // the whole map is needed to choose again
-  return <Stage {...{ name, walk, scale, onScale, crop, onCrop, tool, setTool }} src={all ? whole : src} view={crop && !all ? facing(view, crop) : view} />
+  return <Stage {...{ name, walk, glb, scale, onScale, crop, onCrop, tool, setTool }} src={all ? whole : src} view={crop && !all ? facing(view, crop) : view} />
 }
 
-function Stage({ src, view: newest, name, walk, scale, onScale, crop, onCrop, tool, setTool }) {
+function Stage({ src, view: newest, name, walk, glb, scale, onScale, crop, onCrop, tool, setTool }) {
   const host = useRef(null)
   const three = useRef(null)
   const [stage, setStage] = useState(null) // the same as three.current, for the tools on top
   const [error, setError] = useState(null)
   const [turning, setTurning] = useState(false)
+  const [firm, setFirm] = useState(false) // shows the solid model instead of the splats
   const [ride, setRide] = useState(null) // 'watch' or 'film' while the camera follows the walk
   const kept = useRef(newest)
   if (moved(kept.current, newest)) kept.current = newest
@@ -55,21 +56,22 @@ function Stage({ src, view: newest, name, walk, scale, onScale, crop, onCrop, to
     const distance = start.position.distanceTo(start.target)
     const camera = new THREE.PerspectiveCamera(60, 1, distance / 100, distance * 1000)
     camera.up.set(...view.up)
-    const spark = new SparkRenderer({ renderer, lodSplatCount: 2 * EASY, lodRaycast: 0 }) // 0: taps find what is drawn, not a coarse copy
+    let due = true // something new to draw
+    const wake = () => { due = true }
+    // lodRaycast 0: taps find what is drawn, not a coarse copy. onDirty: more detail or a better order is ready, which can take a while on a busy laptop.
+    const spark = new SparkRenderer({ renderer, lodRaycast: 0, lodSplatCount: MOST, onDirty: wake })
     scene.add(spark)
     host.current.append(renderer.domElement)
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
     controls.zoomToCursor = true
 
-    let until = 0 // draw until then
-    const wake = (ms = 1500) => { until = Math.max(until, performance.now() + ms) }
     let glide = null // where the camera is on its way to
     const goTo = (position, target) => { glide = { from: [camera.position.clone(), controls.target.clone()], to: [position, target], since: performance.now() }; wake() }
     const reset = () => goTo(start.position, start.target)
     camera.position.copy(start.position)
     controls.target.copy(start.target)
-    controls.addEventListener('change', () => wake())
+    controls.addEventListener('change', wake) // it leaves out the last bit of gliding, too small to see
     controls.addEventListener('start', () => { glide = null; three.current.stop?.() })
 
     const held = new Set()
@@ -105,10 +107,6 @@ function Stage({ src, view: newest, name, walk, scale, onScale, crop, onCrop, to
     resize.observe(host.current)
 
     let last = 0
-    let budget = 2 * EASY // splats drawn while something moves
-    let usual = SLOW / 2 // ms a frame has taken lately
-    const seen = new THREE.Matrix4()
-    let still = 0
     renderer.setAnimationLoop((now) => {
       const passed = Math.min(0.1, (now - last) / 1000)
       last = now
@@ -135,18 +133,10 @@ function Stage({ src, view: newest, name, walk, scale, onScale, crop, onCrop, to
         camera.position.add(move)
         controls.target.add(move)
       }
+      controls.dampingFactor = 1 - 0.9 ** (passed * 60) // the glide takes as long on a slow screen as on a fast one
       controls.update()
-      // Sorting the splats lags a little behind the camera, so it keeps drawing for a moment after each change.
-      if (now < until || held.size) {
-        camera.updateMatrixWorld()
-        still = seen.equals(camera.matrixWorld) ? still + 1 : 0
-        seen.copy(camera.matrixWorld)
-        // Everything while it stands still. While it moves, as much as this device keeps up with.
-        if (!still) {
-          usual += (Math.min(100, passed * 1000) - usual) / 10
-          if (usual > SLOW) { budget = Math.max(EASY, budget * 0.95) } else if (usual < SLOW * 0.75) budget = Math.min(MOST, budget * 1.02)
-        }
-        spark.lodSplatCount = still > 10 ? MOST : budget
+      if (due) {
+        due = false
         renderer.render(scene, camera)
         three.current.overlay?.(camera)
       }
@@ -171,11 +161,11 @@ function Stage({ src, view: newest, name, walk, scale, onScale, crop, onCrop, to
 
   useEffect(() => {
     let live = true
-    const mesh = new SplatMesh({ url: src, fileType: src.includes('.spz') ? 'spz' : 'ply', lod: true, lodAbove: EASY })
+    const mesh = new SplatMesh({ url: src, fileType: src.includes('.spz') ? 'spz' : 'ply', lod: true, lodAbove: MOST })
     mesh.initialized.then(() => {
       if (!live) return mesh.dispose()
       const { scene, wake, mesh: old } = three.current
-      wake(3000)
+      wake()
       scene.add(mesh)
       if (old) { scene.remove(old); old.dispose() }
       three.current.mesh = mesh
@@ -222,6 +212,7 @@ function Stage({ src, view: newest, name, walk, scale, onScale, crop, onCrop, to
     <div className="viewer">
       <div className="canvas" ref={host} />
       {error && <p className="warn">{error}</p>}
+      {stage && firm && glb && <Firm stage={stage} src={glb} onError={setError} />}
       {stage && tool === 'measure' && onScale && <Measure {...{ stage, scale, onScale }} />}
       {stage && tool === 'crop' && onCrop && <Crop {...{ stage, crop }} onCrop={(ball) => onCrop(ball).then(() => setTool(null))} />}
       <div className="lens">
@@ -229,6 +220,7 @@ function Stage({ src, view: newest, name, walk, scale, onScale, crop, onCrop, to
         <button onClick={() => setTurning(!turning)} aria-pressed={turning} title="Turn slowly" aria-label="Turn slowly"><Turn /></button>
         {walk && <button onClick={() => follow('watch')} aria-pressed={ride === 'watch'} disabled={ride === 'film'} title="Follow the walk" aria-label="Follow the walk"><Walk /></button>}
         {walk && VIDEO && <button onClick={() => follow('film')} aria-pressed={ride === 'film'} disabled={ride === 'watch'} title="Save the walk as a video" aria-label="Save the walk as a video"><Film /></button>}
+        {glb && <button onClick={() => setFirm(!firm)} aria-pressed={firm} title="Show the solid 3D model" aria-label="Show the solid 3D model"><Solid /></button>}
         {onScale && <button onClick={() => setTool(tool === 'measure' ? null : 'measure')} aria-pressed={tool === 'measure'} title="Measure" aria-label="Measure"><Ruler /></button>}
         {onCrop && <button onClick={() => setTool(tool === 'crop' ? null : 'crop')} aria-pressed={tool === 'crop'} title="Keep one part" aria-label="Keep one part"><Part /></button>}
         <button onClick={async () => save(await three.current.picture(), 'png')} title="Save a picture" aria-label="Save a picture"><Picture /></button>
