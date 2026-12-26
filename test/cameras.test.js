@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { sameSide } from '../server/cameras.js'
+import { largest, sameSide } from '../server/cameras.js'
 import { astray, judge } from '../server/graft.js'
 import { PAIR, distance, moveModel, readPoses } from '../server/model.js'
 
@@ -135,4 +135,20 @@ test('a model whose two halves tilted apart is pulled straight, and a straight o
       assert.ok(apart(path.join(dir, 'out')) < 0.02, `${before} became ${apart(path.join(dir, 'out'))}`)
     })
   }
+})
+
+test('a model without photos is no model', () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'largest-'))
+  const model = (name, photos) => {
+    fs.mkdirSync(path.join(out, name))
+    const count = Buffer.alloc(8)
+    count.writeBigUInt64LE(BigInt(photos))
+    fs.writeFileSync(path.join(out, name, 'images.bin'), count)
+  }
+  model('0', 0)
+  assert.equal(largest(out), undefined)
+  model('1', 5)
+  model('2', 9)
+  assert.equal(largest(out), path.join(out, '2'))
+  fs.rmSync(out, { recursive: true })
 })

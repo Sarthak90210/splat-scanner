@@ -206,7 +206,9 @@ function Status({ scan, adding }) {
   const fresh = scan.frames - total
   return <p className="status">{placed.toLocaleString('en')} of {count(total)} are in this map{holes.length > 0 && holes.length < 4 && scan.settings.mode === 'room'
     ? `. Photos ${holes.map((hole) => hole.join(' to ')).join(', ')} did not fit, so what they show may be missing or smeared. Photograph it again, stepping sideways instead of turning`
-    : total - placed > total * 0.15 && '. The rest did not overlap enough. More photos in between can bring them in'}{scan.map.doubtful && '. Some parts may not line up. Photos that show two parts at once fix that'}{fresh > 0 && `. ${count(fresh)} came in later. Build again to add them`}</p>
+    : total - placed > total * 0.15 && (scan.settings.mode === 'held'
+      ? '. The rest did not fit. It has to keep its shape, fill most of the picture and show every side as you turn it'
+      : '. The rest did not overlap enough. More photos in between can bring them in')}{scan.map.doubtful && '. Some parts may not line up. Photos that show two parts at once fix that'}{fresh > 0 && `. ${count(fresh)} came in later. Build again to add them`}</p>
 }
 
 function Files({ scan, act, onDeleted, onError }) {

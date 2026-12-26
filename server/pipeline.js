@@ -24,8 +24,8 @@ const MASK_WORKERS = 4
 const FINENESS = 190
 // What the quick look can find. The rest needs the careful one on every photo.
 const QUICK = ['person', 'animal', 'screen', 'vehicle']
-// An iPhone's main camera, as measured from two scans of a room: focal length over the photo's long side, and no lens distortion.
-const IPHONE_FOCAL = 0.711
+// An iPhone's cameras, as measured from scans of rooms: focal length over the photo's long side, and no lens distortion.
+const IPHONE_FOCAL = { main: 0.711, wide: 0.4 }
 
 // Turns <dir>/images into a map. Works in <dir>/work, so a map that already exists is safe until the new one is done.
 // `live` works through the photos that came in and lets the map grow along. `finish` does the same and then completes it.
@@ -63,7 +63,7 @@ export function createBuilder({ dir, settings: { mode, hide }, lenses, lensOf, t
   let only = null // the thing on the table, when nothing else is kept: { masks, ball }
   let inMap = new Set() // the photos whose places the training was last given
 
-  const OBJECT = ['--model', path.join(tools, 'held/sam2.1_hiera_small_f16.ggml'), '--detector', 'gdino-tiny', '--text', 'small object', '--keep-prompted']
+  const OBJECT = ['--model', path.join(tools, 'held/sam2.1_hiera_small_f16.ggml'), '--detector', 'gdino-tiny', '--keep-prompted', '--text']
   const cutOut = (signal, out, ...args) => spirula(signal, ['sam', 'track', '--mask-mode', 'image', '--max-size', '0', '--frames', at('batch'), '--out', empty(out), ...args])
 
   const waiting = () => fs.readdirSync(photos).filter((name) => !ready.has(name)).sort()
@@ -83,7 +83,10 @@ export function createBuilder({ dir, settings: { mode, hide }, lenses, lensOf, t
     empty('batch')
     for (const name of batch) fs.linkSync(path.join(photos, name), at('batch', name))
     await cutOut(signal, 'people', '--model', 'spirula-masks-small', '--text', moving.join('; '), '--dilate-ratio', held ? '0.01' : '0.03')
-    if (held) await cutOut(signal, 'object', ...OBJECT)
+    if (held) {
+      await cutOut(signal, 'object', ...OBJECT, 'hand-held object', '--detector-threshold', '0.35') // `small object` missed a watch in half of the photos. A lower threshold takes the ceiling fan too
+      await run(python, [path.join(engine, 'still.py'), photos, at('batch'), at('object')], log, signal)
+    }
     await inWorkers('combine', { photos: at('batch'), people: at('people'), object: held ? at('object') : null, ...masks }, signal)
   }
 
@@ -91,7 +94,7 @@ export function createBuilder({ dir, settings: { mode, hide }, lenses, lensOf, t
   async function alone(names, signal) {
     empty('batch')
     for (const name of names) fs.linkSync(path.join(photos, name), at('batch', name))
-    await cutOut(signal, 'object', ...OBJECT)
+    await cutOut(signal, 'object', ...OBJECT, 'small object')
     await run(python, [path.join(engine, 'alone.py'), model.path, at('object'), empty('alone')], log, signal)
     const { center, radius } = JSON.parse(fs.readFileSync(at('alone', 'thing.json')))
     model.view = facing(model.view, center, radius)
@@ -138,7 +141,7 @@ export function createBuilder({ dir, settings: { mode, hide }, lenses, lensOf, t
       ahead.catch(() => {}) // heard when its turn comes
       const lens = lensOf(batch[0])
       const { w: width, h: height } = lenses[lens]
-      await cameras.add(batch, signal, undefined, { id: lens, width, height, ...(held && lenses[lens].name === 'main' && { focal: IPHONE_FOCAL }) })
+      await cameras.add(batch, signal, undefined, { id: lens, width, height, ...(held && { focal: IPHONE_FOCAL[lenses[lens].name] }) })
       for (const name of batch) ready.add(name)
       onReady(fs.readdirSync(photos).filter((name) => ready.has(name)).length) // deleted ones no longer count
       batch = next.length ? next : nextBatch()

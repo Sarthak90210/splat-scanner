@@ -33,6 +33,7 @@ Scans are kept in `Documents/Splat Scans`, one folder each, with the photos, `ma
 - `server/masks.js`: which pixels count, for hiding people and cutting out held objects.
 - `engine/spot.py`: a quick look for people, animals, screens and vehicles, on the Intel graphics chip. Only photos that show one get the careful mask.
 - `server/cameras.js`, `server/graft.js`, `server/model.js`, `server/spirula-map.js`: where each photo was taken. New photos are placed into the model that is there.
+- `engine/still.py`: takes things that lie around, such as a keyboard on the table, out of those cut-outs.
 - `engine/held.py`: the points of something in the hand. It is enlarged first, because it fills little of a photo and is often smooth.
 - `engine/straighten.py`: turns the photos of something in the hand until its front and back meet.
 - `engine/alone.py`: which cut-outs show the object on the table, and which show something else.

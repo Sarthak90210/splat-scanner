@@ -469,8 +469,8 @@ export function sameSide(poses, [x, y, z], { place, partners, compared }) {
 }
 
 // Photos that do not hang together end up in several models. Spirula puts the one with the most points first,
-// not the one with the most photos.
-function largest(out) {
+// not the one with the most photos. When it could not place anything it writes a model without photos.
+export function largest(out) {
   const size = (model) => {
     const file = fs.openSync(path.join(model, 'images.bin'))
     const b = Buffer.alloc(8)
@@ -478,7 +478,7 @@ function largest(out) {
     fs.closeSync(file)
     return Number(b.readBigUInt64LE(0))
   }
-  return fs.readdirSync(out).map((name) => path.join(out, name)).filter((model) => fs.existsSync(path.join(model, 'images.bin'))).sort((a, b) => size(b) - size(a))[0]
+  return fs.readdirSync(out).map((name) => path.join(out, name)).filter((model) => fs.existsSync(path.join(model, 'images.bin')) && size(model)).sort((a, b) => size(b) - size(a))[0]
 }
 
 // Waits for both even when one fails, so no program is left running.

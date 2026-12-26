@@ -1,6 +1,6 @@
 {
   "name": "splat-scanner",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "private": true,
   "type": "module",
   "description": "Turns iPhone photos into 3D Gaussian splat maps",

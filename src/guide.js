@@ -17,7 +17,7 @@ export const MODES = {
     ],
   },
   held: {
-    aim: 'Hold it in view, then tap to start',
+    aim: 'Close any strap or lid so it keeps its shape. Hold it in view, then tap to start',
     passes: [
       { title: 'Turn it all the way around', text: 'Keep the phone still. Turn the object slowly and let it fill most of the screen.' },
       { title: 'Roll it over, edge first', text: 'Tip it slowly until the underside faces you, then turn it around again.' },
